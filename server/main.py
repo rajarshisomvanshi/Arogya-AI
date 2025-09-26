@@ -17,6 +17,7 @@ import os
 import json
 import math
 import random
+import logging
 from typing import Dict, Any, List, Optional, Tuple
 from collections import defaultdict
 
@@ -29,6 +30,10 @@ from pydantic import BaseModel, Field, validator
 from sklearn.model_selection import train_test_split
 from sklearn.ensemble import RandomForestRegressor
 from sklearn.metrics import mean_squared_error, r2_score
+
+# Configure logging
+logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
+logger = logging.getLogger(__name__)
 
 # -----------------------------
 # Config: file paths / toggles
@@ -176,11 +181,14 @@ class SimulateResponse(BaseModel):
 # Data loading & cleaning
 # -----------------------------
 def load_policies_df(path: str) -> pd.DataFrame:
+    logger.info("Attempting to load policies data...")
     df = pd.read_csv(path)
+    logger.info(f"Successfully loaded {len(df)} policies from '{path}'.")
     return df
 
 
 def load_agents_df(path: str) -> pd.DataFrame:
+    logger.info("Attempting to load agents data...")
     df = pd.read_csv(path)
     # Clean columns
     df.columns = (
@@ -188,8 +196,8 @@ def load_agents_df(path: str) -> pd.DataFrame:
         .str.strip().str.lower()
         .str.replace(" ", "_", regex=False)
         .str.replace("₹", "inr", regex=False)
-        .str.replace("(", "", regex=False)  # Changed regex=True to regex=False
-        .str.replace(")", "", regex=False)  # Changed regex=True to regex=False
+        .str.replace("(", "", regex=False)
+        .str.replace(")", "", regex=False)
     )
     # Literacy numeric helper
     if "literacy" in df.columns:
@@ -201,6 +209,7 @@ def load_agents_df(path: str) -> pd.DataFrame:
             df["literacy_num"] = pd.to_numeric(df["literacy"], errors="coerce").fillna(50.0)
     else:
         df["literacy_num"] = 50.0
+    logger.info(f"Successfully loaded and cleaned {len(df)} agents from '{path}'.")
     return df
 
 
@@ -208,6 +217,7 @@ def load_agents_df(path: str) -> pd.DataFrame:
 # Model: train fresh each call
 # -----------------------------
 def train_rf_on_policies(policies_df: pd.DataFrame) -> Tuple[RandomForestRegressor, Dict[str, float]]:
+    logger.info("Starting RandomForest model training...")
     X = policies_df.drop(columns=["Policy Name", "Reach", "Benefit Score"], errors="ignore")
     y = policies_df["Reach"]
     X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.2, random_state=42)
@@ -218,6 +228,7 @@ def train_rf_on_policies(policies_df: pd.DataFrame) -> Tuple[RandomForestRegress
     rmse = float(np.sqrt(mse))
     r2 = float(r2_score(y_test, y_pred))
     metrics = {"rmse": rmse, "r2": r2, "n_train": int(len(X_train)), "n_test": int(len(X_test))}
+    logger.info(f"RandomForest training complete. Metrics: RMSE={rmse:.2f}, R2={r2:.2f}")
     return rf, metrics
 
 
@@ -232,6 +243,7 @@ def safe_get_rand_choice(colname: str, policies_df: pd.DataFrame):
 
 
 def initialize_population(base_policy: Dict[str, Any], policies_df: pd.DataFrame, pop_size=POP_SIZE) -> pd.DataFrame:
+    logger.info(f"Initializing GA population of size {pop_size}...")
     rows = []
     for _ in range(pop_size):
         cand = dict(base_policy)
@@ -261,6 +273,7 @@ def initialize_population(base_policy: Dict[str, Any], policies_df: pd.DataFrame
     for c in NUMERIC_MUTATE_INFO:
         if c in pop.columns:
             pop[c] = pd.to_numeric(pop[c], errors="coerce").fillna(NUMERIC_MUTATE_INFO[c]["min"]).astype(float)
+    logger.info("GA population initialized.")
     return pop
 
 
@@ -310,8 +323,9 @@ def mutate(child: Dict[str, Any], base_policy: Dict[str, Any], policies_df: pd.D
 
 def run_ga(base_policy: Dict[str, Any], model: RandomForestRegressor, policies_df: pd.DataFrame,
            n_generations=N_GENERATIONS, pop_size=POP_SIZE) -> pd.DataFrame:
+    logger.info(f"Starting Genetic Algorithm: {n_generations} generations, pop size {pop_size}")
     population = initialize_population(base_policy, policies_df, pop_size)
-    for _ in range(n_generations):
+    for i in range(n_generations):
         population = fitness_function(population, model)
         new_pop = []
         K_elite = max(1, int(0.02 * pop_size))
@@ -324,7 +338,11 @@ def run_ga(base_policy: Dict[str, Any], model: RandomForestRegressor, policies_d
             child = mutate(child, base_policy, policies_df)
             new_pop.append(child)
         population = pd.DataFrame(new_pop, columns=FEATURES)
+        avg_fitness = population["Fitness"].mean()
+        logger.info(f"Generation {i+1}/{n_generations} complete. Avg fitness: {avg_fitness:.2f}")
+
     evaluated = fitness_function(population, model)
+    logger.info("Genetic Algorithm complete. Identifying top policies...")
     return evaluated.sort_values("Fitness", ascending=False).reset_index(drop=True)
 
 
@@ -559,6 +577,7 @@ def simulate_policy(policy: Dict[str, Any], agents_df: pd.DataFrame, years: int)
       - trajectory: list of adoption rates per year
       - breakdowns: {year: {state: {reason: count}}}
     """
+    logger.info("Starting long-term simulation...")
     state_params, area_params = infer_state_area_params(agents_df)
     breakdowns = defaultdict(lambda: defaultdict(lambda: defaultdict(int)))
     traj = []
@@ -574,6 +593,8 @@ def simulate_policy(policy: Dict[str, Any], agents_df: pd.DataFrame, years: int)
             adopts += 1 if adopt else 0
             total += 1
         traj.append(adopts / max(1, total))
+        logger.info(f"Year {year+1}/{years} complete. Adoption rate: {traj[-1]:.4f}")
+    logger.info("Simulation complete.")
     return traj, breakdowns
 
 
@@ -674,23 +695,33 @@ def ensure_policy_features(policy: Dict[str, Any]) -> Dict[str, Any]:
 # -----------------------------
 @app.post("/simulate", response_model=SimulateResponse)
 def simulate(req: SimulateRequest):
+    logger.info("Received new simulation request.")
+    logger.debug(f"Request payload: {req.dict()}")
+
     # 1) Normalize incoming policy
     if req.policy:
         base_policy = ensure_policy_features(req.policy)
-    else:
+        logger.info("Using 'policy' dictionary from request.")
+    elif req.policy_lines:
         base_policy = ensure_policy_features(normalize_policy_from_lines(req.policy_lines))
+        logger.info("Using 'policy_lines' object from request.")
+    else:
+        logger.error("No valid policy data found in request.")
+        raise HTTPException(status_code=400, detail="No policy data provided.")
+
+    logger.info(f"Base policy normalized: {base_policy}")
 
     # 2) Load data
     try:
         policies_df = load_policies_df(POLICIES_CSV)
     except Exception as e:
+        logger.error(f"Failed to load policies CSV: {e}")
         raise HTTPException(status_code=500, detail=f"Failed to load policies CSV: {e}")
     try:
         agents_df = load_agents_df(AGENTS_CSV)
-        # Make sure it's 50,000 (don’t sample)
-        # If your file already is 50k, the next line ensures all rows are used.
         agents_df = agents_df.reset_index(drop=True)
     except Exception as e:
+        logger.error(f"Failed to load agents CSV: {e}")
         raise HTTPException(status_code=500, detail=f"Failed to load agents CSV: {e}")
 
     # 3) Train model fresh
@@ -700,36 +731,31 @@ def simulate(req: SimulateRequest):
     ga_pop = run_ga(base_policy, rf, policies_df)
 
     # 5) Pareto (optional) then pick top buckets
+    logger.info("Identifying top 15 policies across categories...")
     pareto = get_pareto_front(ga_pop) if len(ga_pop) > 0 else ga_pop
     buckets = pick_top_15(pareto if len(pareto) > 0 else ga_pop)
-
-    # Prepare top 15 list + labels
-    selected_frames = []
-    for grp_name, df in buckets.items():
-        df = df.copy()
-        df["__bucket__"] = grp_name
-        selected_frames.append(df)
-    top_all = pd.concat(selected_frames, ignore_index=True)
-    # limit to 15 in total (5 per bucket is already 15)
+    top_all = pd.concat([df.assign(__bucket__=name) for name, df in buckets.items()], ignore_index=True)
     top_all = top_all.head(15).reset_index(drop=True)
+    logger.info(f"Selected {len(top_all)} top policies.")
 
     # 6) Build policy variants (tweaks) per selected policy and simulate
     trajectories: Dict[str, List[float]] = {}
     statewise_final: Dict[str, Dict[str, Any]] = {}
-    label_to_policy: Dict[str, Dict[str, Any]] = []
+    label_to_policy: Dict[str, Dict[str, Any]] = {}
 
-    label_to_policy = {}
     for idx, row in top_all.iterrows():
         base = {k: row[k] for k in FEATURES if k in row}
         variants = tweak_policies(base)
         for label, pol in variants:
             key = f"Policy{idx}-{label}"
+            logger.info(f"Simulating policy: {key}")
             traj, br = simulate_policy(pol, agents_df, YEARS)
             trajectories[key] = [float(x) for x in traj]
             statewise_final[key] = compute_statewise_reach_final_year(br)
             label_to_policy[key] = pol
 
     # 7) Shift vs base_policy (1 year quick compare by adoptions)
+    logger.info("Computing shift vs. base policy...")
     shift = compute_shift_vs_base(base_policy, label_to_policy, agents_df, years=1)
 
     # 8) Top policy objects for cards
@@ -756,4 +782,5 @@ def simulate(req: SimulateRequest):
         "statewise_reach_final_year": statewise_final,
         "shift_vs_base": shift
     }
+    logger.info("Simulation pipeline complete. Sending response.")
     return resp
