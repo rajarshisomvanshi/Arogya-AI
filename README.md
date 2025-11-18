@@ -1,4 +1,4 @@
-# Aarogya Morning - Policy Sandbox
+# Arogya AI - Policy Sandbox
 
 A comprehensive health policy simulation platform featuring a React frontend and FastAPI backend for analyzing insurance policy adoption using machine learning and genetic algorithms.
 
@@ -45,8 +45,8 @@ This project simulates health insurance policy adoption in India using:
 
 1. **Clone the repository:**
    ```bash
-   git clone https://github.com/rajarshisomvanshi/aarogya-morning.git
-   cd aarogya-morning
+   git clone https://github.com/rajarshisomvanshi/Arogya-AI.git
+   cd Arogya-AI
    ```
 
 2. **Setup Backend:**
