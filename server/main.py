@@ -46,7 +46,7 @@ POP_SIZE = 200
 N_GENERATIONS = 20
 MUTATION_RATE = 0.20
 RESEED_PROB = 0.05
-YEARS = 30
+YEARS = 5
 TOP_N = 5
 FEATURES = [
     "Provider Type", "Target Group", "Monthly Premium", "Annual Premium",
@@ -320,27 +320,41 @@ def mutate(child: Dict[str, Any], base_policy: Dict[str, Any], policies_df: pd.D
                 child[cat] = rv
     return {k: (float(v) if k in NUMERIC_MUTATE_INFO else v) for k, v in child.items()}
 
-
 def run_ga(base_policy: Dict[str, Any], model: RandomForestRegressor, policies_df: pd.DataFrame,
            n_generations=N_GENERATIONS, pop_size=POP_SIZE) -> pd.DataFrame:
     logger.info(f"Starting Genetic Algorithm: {n_generations} generations, pop size {pop_size}")
+    
+    # Start with an initial population and evaluate its fitness immediately
     population = initialize_population(base_policy, policies_df, pop_size)
+    
     for i in range(n_generations):
+        # FIRST evaluate fitness for the current population
         population = fitness_function(population, model)
-        new_pop = []
+        
+        new_pop_list = []
+        
+        # Select elites (now we have the Fitness column)
         K_elite = max(1, int(0.02 * pop_size))
         elites = population.sort_values("Fitness", ascending=False).head(K_elite)
         for _, r in elites.iterrows():
-            new_pop.append(r[FEATURES].to_dict())
-        while len(new_pop) < pop_size:
+            new_pop_list.append(r[FEATURES].to_dict())
+            
+        # Create a new population through selection, crossover, and mutation
+        while len(new_pop_list) < pop_size:
             p1, p2 = select_parents(population)
             child = crossover(p1, p2)
             child = mutate(child, base_policy, policies_df)
-            new_pop.append(child)
-        population = pd.DataFrame(new_pop, columns=FEATURES)
-        avg_fitness = population["Fitness"].mean()
-        logger.info(f"Generation {i+1}/{n_generations} complete. Avg fitness: {avg_fitness:.2f}")
+            new_pop_list.append(child)
+            
+        # Create a new DataFrame from the new population list
+        population = pd.DataFrame(new_pop_list, columns=FEATURES)
 
+        # Log generation progress
+        if i % 5 == 0:
+            avg_fitness = population.get("Fitness", pd.Series([0])).mean() if "Fitness" in population.columns else 0
+            logger.info(f"Generation {i+1}/{n_generations} complete. Avg fitness: {avg_fitness:.2f}")
+
+    # After all generations, evaluate the final population
     evaluated = fitness_function(population, model)
     logger.info("Genetic Algorithm complete. Identifying top policies...")
     return evaluated.sort_values("Fitness", ascending=False).reset_index(drop=True)
